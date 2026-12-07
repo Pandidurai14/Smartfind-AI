@@ -8,6 +8,18 @@ from PIL import Image, ImageTk
 from camera.camera import CameraStream
 from ai_engine.detector import PersonDetector
 from ai_engine.face_engine import FaceEngine
+from ai_engine.quality import is_sharp, sharpness_score
+from config import BLUR_THRESHOLD, FACE_MATCH_THRESHOLD
+from ai_engine.low_light import adjust_brightness
+from ai_engine.quality_enhance import adjust_sharpness
+
+# How many frames a matched person may have NO detectable face (cloth, head turned,
+# over-exposed) before the box turns orange 'FACE HIDDEN'. ~10 frames = about 0.3 sec.
+FACE_LOST_GRACE = 10
+from gui.theme import (BG, SIDEBAR, CARD, BORDER, TITLE_TXT, MUTED_TXT, 
+                       ACCENT, ACCENT_HOVER, GREEN, ORANGE, RED, 
+                       CANVAS_BG, CAPTURE_BG, SWITCH_ON,
+                       BG_DARK, SIDEBAR_BG, CARD_BG, CARD_BORDER, MUTED)
 
 
 def load_app_logo(size=40):
@@ -30,33 +42,9 @@ def load_app_logo(size=40):
         print(f"Logo load failed: {e}")
     return None
 
-# --- SmartFind AI V5 theme: (light, dark) tuples so set_appearance_mode works ---
-# Light mode = soft grey-blue (no over-bright pure white)
-BG = ("#dde3ec", "#0a1428")
-SIDEBAR = ("#e9edf4", "#0e1d38")
-CARD = ("#f2f5f9", "#132442")
-BORDER = ("#ccd5e2", "#1e3a5f")
-TITLE_TXT = ("#1c2b45", "white")
-MUTED_TXT = ("#5d6e88", "#8a9bb5")
-ACCENT = "#2f80ed"
-ACCENT_HOVER = "#1e6fd9"
-GREEN = "#2ecc71"
-ORANGE = "#f39c12"
-RED = "#e74c3c"
-CANVAS_BG = ("#d5dce8", "#0b1a33")
-CAPTURE_BG = ("#c9d3e1", "#1a2f52")
-SWITCH_ON = ("#2f80ed", "#2f80ed")
-
-# Backward compat aliases
-BG_DARK = BG
-SIDEBAR_BG = SIDEBAR
-CARD_BG = CARD
-CARD_BORDER = BORDER
-MUTED = MUTED_TXT
-
 
 class MainWindow(ctk.CTk):
-    def __init__(self):
+    def __init__(self, user=None):
         super().__init__()
         ctk.set_appearance_mode("Dark")
         ctk.set_default_color_theme("blue")
@@ -65,6 +53,10 @@ class MainWindow(ctk.CTk):
         self.configure(fg_color=BG)
         self.current_theme = "Dark"
         self.current_page = "DashboardPage"
+        
+        # Store current user (or use Guest if None)
+        self.current_user = user if user else {"id": 0, "name": "Guest User", "email": "guest@local"}
+        self.logout_requested = False
 
         # --- Deep-learning backend: YOLOv11 + ArcFace (InsightFace) ---
         self.yolo_ok = False
@@ -88,6 +80,7 @@ class MainWindow(ctk.CTk):
         self.sound_enabled = True
         self._load_app_settings()
         self.cameras_connected = 0
+        self.last_fps = 0  # Track FPS for dashboard
 
         # ----- Top bar -----
         self.topbar = ctk.CTkFrame(self, fg_color=BG, height=62)
@@ -114,12 +107,32 @@ class MainWindow(ctk.CTk):
         ctk.CTkLabel(title_box, text="SmartFind AI", font=ctk.CTkFont(size=22, weight="bold"), text_color=TITLE_TXT).pack(anchor="w")
         ctk.CTkLabel(title_box, text="Find • Track • Secure", font=ctk.CTkFont(size=12), text_color=MUTED_TXT).pack(anchor="w")
 
-        # right side
+        # right side - User profile with menu
         admin_box = ctk.CTkFrame(self.topbar, fg_color="transparent")
         admin_box.pack(side="right", padx=6)
-        ctk.CTkLabel(admin_box, text="A", font=ctk.CTkFont(size=14, weight="bold"), text_color="black",
-                     fg_color="#b8b8f0", width=32, height=32, corner_radius=16).pack(side="left", padx=(0, 8))
-        ctk.CTkLabel(admin_box, text="Admin  ▾", font=ctk.CTkFont(size=14), text_color=TITLE_TXT).pack(side="left", padx=(0, 12))
+        
+        # Get user's first name and initial
+        first_name = self.current_user["name"].split()[0]
+        initial = first_name[0].upper()
+        
+        # Avatar with initial
+        self.avatar_label = ctk.CTkLabel(admin_box, text=initial, font=ctk.CTkFont(size=14, weight="bold"), 
+                                        text_color="black", fg_color="#b8b8f0", 
+                                        width=32, height=32, corner_radius=16)
+        self.avatar_label.pack(side="left", padx=(0, 8))
+        
+        # Username button (clickable)
+        self.username_btn = ctk.CTkButton(admin_box, text=f"{first_name}  ▾", 
+                                         font=ctk.CTkFont(size=14),
+                                         text_color=TITLE_TXT,
+                                         fg_color="transparent",
+                                         hover_color=BORDER,
+                                         command=self.toggle_user_menu)
+        self.username_btn.pack(side="left", padx=(0, 12))
+        
+        # User menu (hidden by default)
+        self.user_menu = None
+        
         ctk.CTkLabel(admin_box, text="🔔", font=ctk.CTkFont(size=18)).pack(side="left", padx=6)
         self.backend_label = ctk.CTkLabel(admin_box, text="● Loading models...",
                                           font=ctk.CTkFont(size=13), text_color="#f0a35e")
@@ -192,6 +205,14 @@ class MainWindow(ctk.CTk):
                 btn.configure(fg_color=ACCENT, text_color="white", font=ctk.CTkFont(size=14, weight="bold"))
             else:
                 btn.configure(fg_color="transparent", text_color=TITLE_TXT, font=ctk.CTkFont(size=14))
+        
+        # Stop live updates on all pages first
+        if "DashboardPage" in self.frames:
+            try:
+                self.frames["DashboardPage"]._stop_live_updates()
+            except Exception:
+                pass
+        
         # stop streams when leaving
         if page_name != "LiveCameraPage" and "LiveCameraPage" in self.frames:
             try:
@@ -205,12 +226,15 @@ class MainWindow(ctk.CTk):
                 pass
         frame = self.frames[page_name]
         frame.tkraise()
-        # Dashboard stats live update
+        
+        # Dashboard: full refresh + start live updates
         if page_name == "DashboardPage":
             try:
-                frame.refresh_stats()
-            except Exception:
-                pass
+                frame.refresh()
+                frame.start_live_updates()
+            except Exception as e:
+                print(f"Dashboard refresh error: {e}")
+        
         # Matches page open panna auto-refresh - pudhu match udane theriyum
         if page_name == "MatchesPage":
             try:
@@ -240,6 +264,91 @@ class MainWindow(ctk.CTk):
             self.backend_label.configure(text=txt, text_color=col)
         except Exception:
             pass
+    
+    def toggle_user_menu(self):
+        """Show/hide user menu with email and logout option."""
+        if self.user_menu and self.user_menu.winfo_exists():
+            self.user_menu.destroy()
+            self.user_menu = None
+            return
+        
+        # Create menu popup
+        self.user_menu = ctk.CTkToplevel(self)
+        self.user_menu.title("")
+        self.user_menu.geometry("240x120")
+        self.user_menu.resizable(False, False)
+        self.user_menu.configure(fg_color=CARD)
+        
+        # Position below username button
+        x = self.username_btn.winfo_rootx()
+        y = self.username_btn.winfo_rooty() + self.username_btn.winfo_height() + 5
+        self.user_menu.geometry(f"+{x}+{y}")
+        
+        # Remove window decorations (make it look like a dropdown)
+        self.user_menu.overrideredirect(True)
+        
+        # Content
+        content = ctk.CTkFrame(self.user_menu, fg_color=CARD, border_width=2, border_color=BORDER, corner_radius=10)
+        content.pack(fill="both", expand=True, padx=2, pady=2)
+        
+        # User info
+        name_label = ctk.CTkLabel(content, text=self.current_user["name"],
+                                 font=ctk.CTkFont(size=14, weight="bold"),
+                                 text_color=TITLE_TXT)
+        name_label.pack(pady=(12, 4), padx=12)
+        
+        email_label = ctk.CTkLabel(content, text=self.current_user["email"],
+                                  font=ctk.CTkFont(size=11),
+                                  text_color=MUTED_TXT)
+        email_label.pack(pady=(0, 12), padx=12)
+        
+        # Separator
+        sep = ctk.CTkFrame(content, fg_color=BORDER, height=1)
+        sep.pack(fill="x", padx=8, pady=4)
+        
+        # Logout button
+        logout_btn = ctk.CTkButton(content, text="🚪 Logout",
+                                  font=ctk.CTkFont(size=13),
+                                  fg_color="transparent",
+                                  text_color=RED,
+                                  hover_color=BORDER,
+                                  command=self.logout)
+        logout_btn.pack(pady=(4, 8), padx=8, fill="x")
+        
+        # Click outside to close
+        def close_menu(event=None):
+            if self.user_menu and self.user_menu.winfo_exists():
+                self.user_menu.destroy()
+                self.user_menu = None
+        
+        self.user_menu.bind("<FocusOut>", close_menu)
+        self.user_menu.focus_set()
+    
+    def logout(self):
+        """Handle logout - stop resources and close window."""
+        if self.user_menu:
+            self.user_menu.destroy()
+            self.user_menu = None
+        
+        # Stop all camera streams and release resources
+        try:
+            # Stop live camera
+            if "LiveCameraPage" in self.frames:
+                self.frames["LiveCameraPage"].stop_camera()
+            
+            # Stop video search
+            if "VideoSearchPage" in self.frames:
+                self.frames["VideoSearchPage"].stop_video()
+            
+            # Stop dashboard live updates
+            if "DashboardPage" in self.frames:
+                self.frames["DashboardPage"]._stop_live_updates()
+        except Exception as e:
+            print(f"Error during cleanup: {e}")
+        
+        # Mark as logout requested and close window
+        self.logout_requested = True
+        self.destroy()
 
     def set_camera_count(self, n):
         self.cameras_connected = n
@@ -415,6 +524,14 @@ class MainWindow(ctk.CTk):
                     rp.generate_auto_pdf(record)
         except Exception:
             pass
+        
+        # Refresh dashboard to show new match
+        try:
+            dp = self.frames.get("DashboardPage")
+            if dp is not None:
+                dp.refresh()
+        except Exception:
+            pass
         return record
 
     def set_theme(self, mode):
@@ -472,217 +589,526 @@ class DashboardPage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=CARD_BORDER)
         self.scroll.grid(row=0, column=0, sticky="nsew")
+        self.scroll.grid_columnconfigure(0, weight=1)
 
-        # ----- Welcome banner -----
-        banner = ctk.CTkFrame(self.scroll, fg_color=CARD_BG, corner_radius=14, border_width=1, border_color=CARD_BORDER)
-        banner.pack(fill="x", padx=4, pady=6)
-        banner.grid_columnconfigure(1, weight=1)
-        accent = ctk.CTkFrame(banner, fg_color=ACCENT, width=4, height=60, corner_radius=2)
+        # ----- 1. Welcome card -----
+        welcome = ctk.CTkFrame(self.scroll, fg_color=CARD_BG, corner_radius=14, border_width=1, border_color=CARD_BORDER)
+        welcome.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 8))
+        welcome.grid_columnconfigure(1, weight=1)
+        
+        # Left accent bar
+        accent = ctk.CTkFrame(welcome, fg_color=ACCENT, width=4, corner_radius=2)
         accent.grid(row=0, column=0, sticky="ns", padx=(14, 0), pady=10)
         accent.grid_propagate(False)
-        left = ctk.CTkFrame(banner, fg_color="transparent")
-        left.grid(row=0, column=1, sticky="w", padx=14, pady=8)
-        row1 = ctk.CTkFrame(left, fg_color="transparent")
-        row1.pack(anchor="w")
-        ctk.CTkLabel(row1, text="Welcome to ", font=ctk.CTkFont(size=22, weight="bold"), text_color=TITLE_TXT).pack(side="left")
-        ctk.CTkLabel(row1, text="SmartFind AI", font=ctk.CTkFont(size=22, weight="bold"), text_color=ACCENT).pack(side="left")
-        sub1 = ctk.CTkFrame(left, fg_color="transparent")
-        sub1.pack(anchor="w", pady=(4, 0))
-        ctk.CTkLabel(sub1, text="Search across multiple ", font=ctk.CTkFont(size=12), text_color=MUTED).pack(side="left")
-        ctk.CTkLabel(sub1, text="camera feeds", font=ctk.CTkFont(size=12, weight="bold"), text_color=ACCENT).pack(side="left")
-        ctk.CTkLabel(sub1, text=". Track movements. Get results.", font=ctk.CTkFont(size=12), text_color=MUTED).pack(side="left")
-        ctk.CTkLabel(left, text="Faster. Smarter. Safer.", font=ctk.CTkFont(size=12), text_color=MUTED).pack(anchor="w")
-        # appearance mode (icon canvases use this - seamless card bg)
-        try:
-            mode = ctk.get_appearance_mode()
-        except Exception:
-            mode = "Dark"
-        self._icon_bg = "#132442" if mode != "Light" else "#f2f5f9"
-        self._icon_items = []
+        
+        # Center text
+        text_frame = ctk.CTkFrame(welcome, fg_color="transparent")
+        text_frame.grid(row=0, column=1, sticky="w", padx=16, pady=12)
+        
+        # Get user's first name from controller
+        first_name = self.controller.current_user["name"].split()[0]
+        ctk.CTkLabel(text_frame, text=f"Welcome back, {first_name}", font=ctk.CTkFont(size=22, weight="bold"), 
+                     text_color=TITLE_TXT).pack(anchor="w")
+        ctk.CTkLabel(text_frame, text="Search camera feeds, track movement and get verified results.",
+                     font=ctk.CTkFont(size=12), text_color=MUTED).pack(anchor="w", pady=(4, 0))
+        
+        # Right buttons
+        btn_frame = ctk.CTkFrame(welcome, fg_color="transparent")
+        btn_frame.grid(row=0, column=2, sticky="e", padx=14, pady=12)
+        
+        ctk.CTkButton(btn_frame, text="Start Live Search", width=140, height=36, 
+                      fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                      command=lambda: controller.show_frame("LiveCameraPage")).pack(side="left", padx=4)
+        
+        ctk.CTkButton(btn_frame, text="Search Video", width=120, height=36,
+                      fg_color="transparent", border_width=1, border_color=CARD_BORDER, hover_color=CARD_BORDER,
+                      command=lambda: controller.show_frame("VideoSearchPage")).pack(side="left", padx=4)
+        
+        ctk.CTkButton(btn_frame, text="Upload Target", width=120, height=36,
+                      fg_color="transparent", border_width=1, border_color=CARD_BORDER, hover_color=CARD_BORDER,
+                      command=self._upload_target_handler).pack(side="left", padx=4)
 
-        # ----- Stats row (live numbers) -----
-        stats = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        stats.pack(fill="x", padx=4, pady=6)
-        self.stat_num_labels = []
-        stat_keys = ["cams", "matches", "models"]
-        for i, key in enumerate(stat_keys):
-            card = ctk.CTkFrame(stats, fg_color=CARD_BG, corner_radius=12, border_width=1, border_color=CARD_BORDER)
-            card.pack(side="left", fill="both", expand=True, padx=(0, 10) if i < 2 else (0, 0))
-            strip = ctk.CTkFrame(card, fg_color=ACCENT, height=4, width=56, corner_radius=2)
-            strip.pack(pady=(12, 0))
-            strip.pack_propagate(False)
-            num = ctk.CTkLabel(card, text="0", font=ctk.CTkFont(size=30, weight="bold"), text_color=ACCENT)
-            num.pack(pady=(6, 2))
-            self.stat_num_labels.append(num)
-        # labels under numbers
-        for i, label in enumerate(["Cameras connected", "Candidate matches", "AI models in pipeline"]):
-            ctk.CTkLabel(stats.winfo_children()[i], text=label, font=ctk.CTkFont(size=12), text_color=MUTED).pack(pady=(0, 14))
-        self.refresh_stats()
-
-        # ----- Find / Track / Secure with drawn icons -----
-        trio = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        trio.pack(fill="x", padx=4, pady=6)
-        trio_info = [
-            ("Find", "One photo → AI searches every authorized camera feed.", "Start Search →", "VideoSearchPage", self._draw_find),
-            ("Track", "Candidates linked camera-to-camera on a live timeline.", "View Cameras →", "LiveCameraPage", self._draw_track),
-            ("Secure", "Evidence snapshots + AI report for verified review.", "See Results →", "MatchesPage", self._draw_secure),
+        # ----- 2. KPI row (4 cards) -----
+        kpi_row = ctk.CTkFrame(self.scroll, fg_color="transparent")
+        kpi_row.grid(row=1, column=0, sticky="ew", padx=4, pady=8)
+        for i in range(4):
+            kpi_row.grid_columnconfigure(i, weight=1, uniform="kpi")
+        
+        self.kpi_labels = {}  # Store references for updates
+        self.kpi_sublines = {}  # Store subline labels
+        kpi_specs = [
+            ("cameras", "Cameras connected", "📹", GREEN),
+            ("matches", "Candidate matches", "✓", ACCENT),
+            ("targets", "Targets loaded", "👤", ORANGE),
+            ("fps", "Live speed (FPS)", "⚡", ACCENT)
         ]
-        for title, desc, btn_txt, target, draw_fn in trio_info:
-            card = ctk.CTkFrame(trio, fg_color=CARD_BG, corner_radius=12, border_width=1, border_color=CARD_BORDER)
-            card.pack(side="left", fill="both", expand=True, padx=(0, 10) if title != "Secure" else (0, 0))
-            cv = ctk.CTkCanvas(card, width=220, height=110, highlightthickness=0, bg=self._icon_bg)
-            cv.pack(pady=(14, 4), padx=10)
-            try:
-                draw_fn(cv)
-                self._icon_items.append((cv, draw_fn))
-            except Exception as e:
-                print(f"icon draw {title}: {e}")
-            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=17, weight="bold"), text_color=TITLE_TXT).pack()
-            ctk.CTkLabel(card, text=desc, font=ctk.CTkFont(size=11), text_color=MUTED, wraplength=260).pack(pady=6, padx=12)
-            ctk.CTkButton(card, text=btn_txt, fg_color="#1a3355", hover_color="#24466f", text_color="#7fb3ff",
-                          command=lambda t=target: controller.show_frame(t)).pack(fill="x", padx=12, pady=12)
+        
+        for idx, (key, label, icon, color) in enumerate(kpi_specs):
+            card = ctk.CTkFrame(kpi_row, fg_color=CARD_BG, corner_radius=12, border_width=1, border_color=CARD_BORDER)
+            card.grid(row=0, column=idx, sticky="ew", padx=(0, 8) if idx < 3 else (0, 0))
+            
+            # Icon badge
+            badge = ctk.CTkLabel(card, text=icon, font=ctk.CTkFont(size=18), 
+                                fg_color=color, width=36, height=36, corner_radius=18, text_color="white")
+            badge.pack(pady=(14, 8))
+            
+            # Value
+            value_lbl = ctk.CTkLabel(card, text="0", font=ctk.CTkFont(size=28, weight="bold"), text_color=TITLE_TXT)
+            value_lbl.pack(pady=2)
+            self.kpi_labels[key] = value_lbl
+            
+            # Label
+            ctk.CTkLabel(card, text=label, font=ctk.CTkFont(size=11), text_color=MUTED).pack(pady=(2, 4))
+            
+            # Subline
+            subline_lbl = ctk.CTkLabel(card, text="—", font=ctk.CTkFont(size=10), text_color=MUTED)
+            subline_lbl.pack(pady=(0, 14))
+            self.kpi_sublines[key] = subline_lbl
 
-        # ----- How it works -----
+        # ----- 3. Two-column layout: Recent matches + System health -----
+        two_col = ctk.CTkFrame(self.scroll, fg_color="transparent")
+        two_col.grid(row=2, column=0, sticky="nsew", padx=4, pady=8)
+        two_col.grid_columnconfigure(0, weight=62)
+        two_col.grid_columnconfigure(1, weight=38)
+        two_col.grid_rowconfigure(0, weight=1)
+        
+        # Left: Recent matches (62%)
+        matches_card = ctk.CTkFrame(two_col, fg_color=CARD_BG, corner_radius=14, border_width=1, border_color=CARD_BORDER)
+        matches_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        
+        # Header with "View all" link
+        header = ctk.CTkFrame(matches_card, fg_color="transparent")
+        header.pack(fill="x", padx=18, pady=(14, 8))
+        ctk.CTkLabel(header, text="Recent matches", font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color=TITLE_TXT).pack(side="left")
+        view_all_btn = ctk.CTkButton(header, text="View all →", width=80, height=24, font=ctk.CTkFont(size=11),
+                                     fg_color="transparent", text_color=ACCENT, hover_color=CARD_BORDER,
+                                     command=lambda: controller.show_frame("MatchesPage"))
+        view_all_btn.pack(side="right")
+        
+        # Scrollable area for match rows
+        self.matches_scroll = ctk.CTkScrollableFrame(matches_card, fg_color="transparent", height=200)
+        self.matches_scroll.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        
+        # Cache for CTkImage objects
+        self._match_image_cache = {}
+        
+        # Right: System health (38%)
+        health_card = ctk.CTkFrame(two_col, fg_color=CARD_BG, corner_radius=14, border_width=1, border_color=CARD_BORDER)
+        health_card.grid(row=0, column=1, sticky="nsew")
+        
+        ctk.CTkLabel(health_card, text="System health", font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color=TITLE_TXT).pack(anchor="w", padx=18, pady=(14, 8))
+        
+        # Health indicators container
+        self.health_container = ctk.CTkFrame(health_card, fg_color="transparent")
+        self.health_container.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        
+        # Store references for updates
+        self.health_items = {}
+
+        # ----- 4. How it works (numbered steps) -----
         how = ctk.CTkFrame(self.scroll, fg_color=CARD_BG, corner_radius=14, border_width=1, border_color=CARD_BORDER)
-        how.pack(fill="x", padx=4, pady=8)
-        ctk.CTkLabel(how, text="How it works", font=ctk.CTkFont(size=16, weight="bold"), text_color=TITLE_TXT).pack(anchor="w", padx=18, pady=(14, 2))
-        ctk.CTkLabel(how, text="Detection → tracking → face + appearance match → report.",
-                     font=ctk.CTkFont(size=12), text_color=MUTED).pack(anchor="w", padx=18, pady=(0, 10))
+        how.grid(row=3, column=0, sticky="ew", padx=4, pady=8)
+        
+        ctk.CTkLabel(how, text="How it works", font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color=TITLE_TXT).pack(anchor="w", padx=18, pady=(14, 8))
+        
         steps_row = ctk.CTkFrame(how, fg_color="transparent")
         steps_row.pack(fill="x", padx=12, pady=(0, 14))
-        steps = [("Target", "Reference photo", self._mini_target),
-                 ("Detect", "YOLOv11", self._mini_detect),
-                 ("Track", "ByteTrack", self._mini_track),
-                 ("Match", "ArcFace + OSNet", self._mini_match),
-                 ("Report", "GenAI summary", self._mini_report)]
-        step_bg = self._icon_bg
-        for idx, (t, s, painter) in enumerate(steps):
-            sc = ctk.CTkFrame(steps_row, fg_color="transparent", border_width=1, border_color=CARD_BORDER, corner_radius=10)
+        
+        steps = [
+            ("1", "Target", "Reference photo"),
+            ("2", "Detect", "YOLO11n"),
+            ("3", "Track", "ByteTrack"),
+            ("4", "Match", "ArcFace 512-D"),
+            ("5", "Report", "PDF + snapshot")
+        ]
+        
+        for idx, (num, title, desc) in enumerate(steps):
+            # Step card
+            sc = ctk.CTkFrame(steps_row, fg_color="transparent", border_width=1, 
+                             border_color=CARD_BORDER, corner_radius=10)
             sc.pack(side="left", fill="both", expand=True, padx=4)
-            icon_cv = ctk.CTkCanvas(sc, width=120, height=56, highlightthickness=0, bg=step_bg)
-            icon_cv.pack(pady=(10, 2))
-            try:
-                painter(icon_cv)
-                self._icon_items.append((icon_cv, painter))
-            except Exception as e:
-                print(f"mini icon {t}: {e}")
-            ctk.CTkLabel(sc, text=t, font=ctk.CTkFont(size=13, weight="bold"), text_color=TITLE_TXT).pack()
-            ctk.CTkLabel(sc, text=s, font=ctk.CTkFont(size=11), text_color=MUTED).pack(pady=(0, 10))
+            
+            # Number badge
+            badge = ctk.CTkLabel(sc, text=num, font=ctk.CTkFont(size=16, weight="bold"),
+                                fg_color=ACCENT, width=32, height=32, corner_radius=16, text_color="white")
+            badge.pack(pady=(12, 8))
+            
+            # Title and description
+            ctk.CTkLabel(sc, text=title, font=ctk.CTkFont(size=13, weight="bold"),
+                        text_color=TITLE_TXT).pack()
+            ctk.CTkLabel(sc, text=desc, font=ctk.CTkFont(size=11),
+                        text_color=MUTED).pack(pady=(2, 12))
+            
+            # Arrow between steps
             if idx < len(steps) - 1:
-                arrow = ctk.CTkLabel(steps_row, text="➔", font=ctk.CTkFont(size=18, weight="bold"), text_color="#4ade80")
-                arrow.pack(side="left", padx=1)
+                arrow = ctk.CTkLabel(steps_row, text="→", font=ctk.CTkFont(size=18, weight="bold"), 
+                                    text_color=ACCENT)
+                arrow.pack(side="left", padx=2)
 
-    def repaint_icons(self, mode):
-        """Theme switch la icon canvas bg sync (CTkCanvas auto-switch aagathu)."""
-        bg = "#132442" if mode != "Light" else "#f2f5f9"
-        self._icon_bg = bg
-        for cv, painter in getattr(self, "_icon_items", []):
-            try:
-                cv.configure(bg=bg)
-                painter(cv)
-            except Exception:
-                pass
+    def _upload_target_handler(self):
+        """Reuse target upload logic from VideoSearchPage"""
+        try:
+            from tkinter import filedialog
+            file_path = filedialog.askopenfilename(
+                title="Select Target Image",
+                filetypes=[("Image Files", "*.jpg *.jpeg *.png")]
+            )
+            if file_path:
+                import cv2
+                target_img = cv2.imread(file_path)
+                if target_img is not None and self.controller.face_engine is not None:
+                    embedding = self.controller.face_engine.get_embedding(target_img)
+                    if embedding is not None:
+                        self.controller.target_embedding = embedding
+                        self.controller.set_target_image(file_path)
+                        print(f"✓ Target loaded: {file_path}")
+                    else:
+                        print("❌ No face found in target image")
+                else:
+                    print("❌ Could not read image or face engine not loaded")
+        except Exception as e:
+            print(f"Target upload error: {e}")
 
     def refresh_stats(self):
+        """Update KPI values from controller state"""
         try:
-            cams = getattr(self.controller, "cameras_connected", 0)
-            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            mdir = os.path.join(base, "saved_matches")
-            n = len([f for f in os.listdir(mdir) if f.lower().endswith((".jpg", ".jpeg", ".png"))]) if os.path.isdir(mdir) else 0
-            vals = [str(cams), str(n), "5"]
-            for lbl, v in zip(self.stat_num_labels, vals):
-                lbl.configure(text=v)
-        except Exception:
-            pass
+            # === 1. CAMERAS CONNECTED ===
+            try:
+                cams = getattr(self.controller, "cameras_connected", 0)
+                self.kpi_labels["cameras"].configure(text=str(cams))
+                if cams > 0:
+                    # TODO: Get actual resolution from camera
+                    self.kpi_sublines["cameras"].configure(text="Camera 0 · 640×480")
+                else:
+                    self.kpi_sublines["cameras"].configure(text="No camera connected")
+            except Exception as e:
+                print(f"Cameras KPI error: {e}")
+                self.kpi_labels["cameras"].configure(text="0")
+                self.kpi_sublines["cameras"].configure(text="No camera connected")
+            
+            # === 2. CANDIDATE MATCHES ===
+            try:
+                base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                mdir = os.path.join(base, "saved_matches")
+                n = len([f for f in os.listdir(mdir) if f.lower().endswith((".jpg", ".jpeg", ".png"))]) if os.path.isdir(mdir) else 0
+                self.kpi_labels["matches"].configure(text=str(n))
+                
+                # Count today's records
+                today_count = 0
+                try:
+                    records = self.controller._load_report_records()
+                    from datetime import datetime
+                    today_str = datetime.now().strftime("%Y-%m-%d")
+                    today_count = sum(1 for r in records if r.get("found_at", "").startswith(today_str))
+                except Exception:
+                    pass
+                
+                self.kpi_sublines["matches"].configure(text=f"{today_count} today")
+            except Exception as e:
+                print(f"Matches KPI error: {e}")
+                self.kpi_labels["matches"].configure(text="0")
+                self.kpi_sublines["matches"].configure(text="0 today")
+            
+            # === 3. TARGETS LOADED ===
+            try:
+                target_path = getattr(self.controller, "current_target_image", None)
+                targets = 1 if target_path and os.path.isfile(target_path) else 0
+                self.kpi_labels["targets"].configure(text=str(targets))
+                if targets > 0:
+                    self.kpi_sublines["targets"].configure(text="1 photo · 512-D embedding")
+                else:
+                    self.kpi_sublines["targets"].configure(text="Upload a target photo")
+            except Exception as e:
+                print(f"Targets KPI error: {e}")
+                self.kpi_labels["targets"].configure(text="0")
+                self.kpi_sublines["targets"].configure(text="Upload a target photo")
+            
+            # === 4. LIVE SPEED (FPS) ===
+            try:
+                fps = getattr(self.controller, "last_fps", 0)
+                if fps > 0:
+                    self.kpi_labels["fps"].configure(text=str(fps))
+                else:
+                    self.kpi_labels["fps"].configure(text="—")
+                self.kpi_sublines["fps"].configure(text="YOLO11n + ArcFace")
+            except Exception as e:
+                print(f"FPS KPI error: {e}")
+                self.kpi_labels["fps"].configure(text="—")
+                self.kpi_sublines["fps"].configure(text="YOLO11n + ArcFace")
+            
+            # === RECENT MATCHES ===
+            self._refresh_recent_matches()
+            
+            # === SYSTEM HEALTH ===
+            self._refresh_system_health()
+            
+        except Exception as e:
+            print(f"Dashboard refresh error: {e}")
 
-    # --- icon painters (blue/green neon like screenshot) ---
-    # How-it-works mini diagrams - full color
-    def _mini_target(self, cv):
-        cv.delete("all")
-        cv.create_rectangle(35, 18, 85, 46, fill="#1d4ed8", outline="#38bdf8", width=2)   # camera body
-        cv.create_rectangle(78, 12, 92, 20, fill="#38bdf8", outline="")                   # viewfinder
-        cv.create_oval(50, 22, 72, 44, fill="#0b1a33", outline="#4ade80", width=2)        # lens
-        cv.create_oval(57, 29, 65, 37, fill="#4ade80", outline="")                        # lens glint
-        cv.create_rectangle(38, 12, 48, 18, fill="#fbbf24", outline="")                   # flash
+    def _refresh_recent_matches(self):
+        """Update recent matches list with real data"""
+        try:
+            # Clear existing widgets
+            for widget in self.matches_scroll.winfo_children():
+                widget.destroy()
+            
+            # Load recent records (first 5)
+            try:
+                records = self.controller._load_report_records()[:5]
+            except Exception:
+                records = []
+            
+            if not records:
+                # Empty state
+                empty = ctk.CTkFrame(self.matches_scroll, fg_color="transparent")
+                empty.pack(fill="x", pady=20)
+                ctk.CTkLabel(empty, text="No matches yet", font=ctk.CTkFont(size=13, weight="bold"),
+                            text_color=MUTED).pack()
+                ctk.CTkLabel(empty, text="Start a live search", font=ctk.CTkFont(size=11),
+                            text_color=MUTED).pack(pady=(4, 0))
+                return
+            
+            # Display each record
+            from datetime import datetime
+            today = datetime.now().date()
+            
+            for record in records:
+                try:
+                    row = ctk.CTkFrame(self.matches_scroll, fg_color="transparent")
+                    row.pack(fill="x", pady=4)
+                    row.grid_columnconfigure(1, weight=1)
+                    
+                    # Thumbnail
+                    match_img_path = record.get("match_image", "")
+                    thumb_key = match_img_path
+                    
+                    if thumb_key not in self._match_image_cache:
+                        if match_img_path and os.path.isfile(match_img_path):
+                            try:
+                                from PIL import Image
+                                img = Image.open(match_img_path)
+                                img.thumbnail((50, 50))
+                                self._match_image_cache[thumb_key] = ctk.CTkImage(light_image=img, dark_image=img, size=(50, 50))
+                            except Exception:
+                                # Grey placeholder
+                                self._match_image_cache[thumb_key] = None
+                        else:
+                            self._match_image_cache[thumb_key] = None
+                    
+                    thumb_img = self._match_image_cache.get(thumb_key)
+                    if thumb_img:
+                        thumb_lbl = ctk.CTkLabel(row, image=thumb_img, text="")
+                        thumb_lbl.image = thumb_img
+                    else:
+                        thumb_lbl = ctk.CTkLabel(row, text="", width=50, height=50, fg_color=CARD_BORDER, corner_radius=6)
+                    thumb_lbl.grid(row=0, column=0, rowspan=3, padx=(0, 12), pady=4)
+                    
+                    # ID and source
+                    track_id = record.get("track_id", "?")
+                    source = record.get("source", "Unknown")
+                    id_text = f"ID {track_id} · {source}"
+                    ctk.CTkLabel(row, text=id_text, font=ctk.CTkFont(size=12, weight="bold"),
+                                text_color=TITLE_TXT, anchor="w").grid(row=0, column=1, sticky="w", pady=(4, 0))
+                    
+                    # Time
+                    try:
+                        found_at_str = record.get("found_at", "")
+                        found_dt = datetime.strptime(found_at_str, "%Y-%m-%d %H:%M:%S")
+                        if found_dt.date() == today:
+                            time_text = found_dt.strftime("%I:%M %p").lstrip("0")  # "2:30 PM"
+                            time_text = "Today " + time_text
+                        else:
+                            time_text = found_dt.strftime("%Y-%m-%d")
+                    except Exception:
+                        time_text = record.get("found_at", "—")
+                    
+                    ctk.CTkLabel(row, text=time_text, font=ctk.CTkFont(size=10),
+                                text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="w")
+                    
+                    # Score row: MATCH pill + score + progress bar
+                    score_row = ctk.CTkFrame(row, fg_color="transparent")
+                    score_row.grid(row=2, column=1, sticky="ew", pady=(2, 4))
+                    score_row.grid_columnconfigure(2, weight=1)
+                    
+                    # Green MATCH pill
+                    pill = ctk.CTkLabel(score_row, text="MATCH", font=ctk.CTkFont(size=9, weight="bold"),
+                                       fg_color=GREEN, text_color="white", corner_radius=8, padx=8, pady=2)
+                    pill.grid(row=0, column=0, padx=(0, 8))
+                    
+                    # Score text
+                    score = record.get("score", 0)
+                    score_text = f"{score:.1f}%"
+                    ctk.CTkLabel(score_row, text=score_text, font=ctk.CTkFont(size=10, weight="bold"),
+                                text_color=TITLE_TXT).grid(row=0, column=1, padx=(0, 8))
+                    
+                    # Progress bar
+                    progress = ctk.CTkProgressBar(score_row, height=6, fg_color=CARD_BORDER, progress_color=GREEN)
+                    progress.set(min(score / 100.0, 1.0))
+                    progress.grid(row=0, column=2, sticky="ew")
+                    
+                except Exception as e:
+                    print(f"Match row render error: {e}")
+                    continue
+            
+        except Exception as e:
+            print(f"Recent matches refresh error: {e}")
 
-    def _mini_detect(self, cv):
-        cv.delete("all")
-        cv.create_oval(38, 6, 82, 50, outline="#f87171", width=3)                          # outer ring
-        cv.create_oval(48, 16, 72, 40, outline="#38bdf8", width=2)                         # inner ring
-        cv.create_line(60, 2, 60, 12, fill="#fbbf24", width=2)
-        cv.create_line(60, 44, 60, 54, fill="#fbbf24", width=2)
-        cv.create_line(34, 28, 44, 28, fill="#fbbf24", width=2)
-        cv.create_line(76, 28, 86, 28, fill="#fbbf24", width=2)
-        cv.create_oval(56, 24, 64, 32, fill="#4ade80", outline="")                        # center dot
+    def _refresh_system_health(self):
+        """Update system health indicators with real data"""
+        try:
+            # Clear existing widgets
+            for widget in self.health_container.winfo_children():
+                widget.destroy()
+            
+            self.health_items = {}
+            
+            # Import config
+            from config import TRACKER_CONFIG, BLUR_THRESHOLD, FACE_MATCH_THRESHOLD
+            
+            # Health checks
+            health_checks = []
+            
+            # 1. YOLO11n detector
+            try:
+                yolo_ok = getattr(self.controller, "yolo_ok", False)
+                status = "✓" if yolo_ok else "✗"
+                color = GREEN if yolo_ok else RED
+                health_checks.append(("yolo", "YOLO11n detector", status, color))
+            except Exception:
+                health_checks.append(("yolo", "YOLO11n detector", "✗", RED))
+            
+            # 2. ArcFace
+            try:
+                face_ok = getattr(self.controller, "face_ok", False)
+                status = "✓" if face_ok else "✗"
+                color = GREEN if face_ok else RED
+                health_checks.append(("arcface", "ArcFace", status, color))
+            except Exception:
+                health_checks.append(("arcface", "ArcFace", "✗", RED))
+            
+            # 3. ByteTrack tracker
+            try:
+                bytetrack_active = "bytetrack" in TRACKER_CONFIG.lower()
+                status = "Active" if bytetrack_active else "Inactive"
+                color = GREEN if bytetrack_active else ORANGE
+                health_checks.append(("tracker", "ByteTrack tracker", status, color))
+            except Exception:
+                health_checks.append(("tracker", "ByteTrack tracker", "—", MUTED))
+            
+            # 4. Blur filter
+            try:
+                status = f"ON · {BLUR_THRESHOLD:.0f}"
+                health_checks.append(("blur", "Blur filter", status, GREEN))
+            except Exception:
+                health_checks.append(("blur", "Blur filter", "—", MUTED))
+            
+            # 5. Match threshold
+            try:
+                status = f"{FACE_MATCH_THRESHOLD:.2f}"
+                health_checks.append(("threshold", "Match threshold", status, ACCENT))
+            except Exception:
+                health_checks.append(("threshold", "Match threshold", "—", MUTED))
+            
+            # 6. Sound alert
+            try:
+                sound_on = getattr(self.controller, "sound_enabled", False)
+                status = "ON" if sound_on else "OFF"
+                color = GREEN if sound_on else MUTED
+                health_checks.append(("sound", "Sound alert", status, color))
+            except Exception:
+                health_checks.append(("sound", "Sound alert", "—", MUTED))
+            
+            # 7. Camera
+            try:
+                cams = getattr(self.controller, "cameras_connected", 0)
+                status = "Connected" if cams > 0 else "Not connected"
+                color = GREEN if cams > 0 else RED
+                health_checks.append(("camera", "Camera", status, color))
+            except Exception:
+                health_checks.append(("camera", "Camera", "Not connected", RED))
+            
+            # Render health rows
+            for key, label, status, color in health_checks:
+                try:
+                    row = ctk.CTkFrame(self.health_container, fg_color="transparent")
+                    row.pack(fill="x", pady=4)
+                    row.grid_columnconfigure(1, weight=1)
+                    
+                    # Colored dot
+                    dot = ctk.CTkLabel(row, text="●", font=ctk.CTkFont(size=12), text_color=color, width=20)
+                    dot.grid(row=0, column=0, sticky="w")
+                    
+                    # Label
+                    ctk.CTkLabel(row, text=label, font=ctk.CTkFont(size=11), text_color=TITLE_TXT, anchor="w").grid(
+                        row=0, column=1, sticky="w", padx=(4, 0))
+                    
+                    # Status
+                    status_lbl = ctk.CTkLabel(row, text=status, font=ctk.CTkFont(size=11), text_color=color, anchor="e")
+                    status_lbl.grid(row=0, column=2, sticky="e", padx=(8, 0))
+                    
+                    self.health_items[key] = status_lbl
+                except Exception as e:
+                    print(f"Health row {key} error: {e}")
+            
+        except Exception as e:
+            print(f"System health refresh error: {e}")
 
-    def _mini_track(self, cv):
-        cv.delete("all")
-        cv.create_rectangle(30, 18, 72, 44, fill="#1d4ed8", outline="#38bdf8", width=2)   # cam body
-        cv.create_polygon(72, 24, 92, 14, 92, 48, 72, 38, fill="#4ade80", outline="#4ade80")  # lens cone
-        cv.create_oval(32, 12, 40, 20, fill="#f87171", outline="")                        # REC dot
-        cv.create_text(52, 50, text="REC", fill="#f87171", font=("Arial", 7, "bold"))
+    def refresh(self):
+        """Main refresh method - re-reads all dashboard data"""
+        try:
+            self.refresh_stats()
+        except Exception as e:
+            print(f"Dashboard refresh error: {e}")
+    
+    def start_live_updates(self):
+        """Start periodic updates for FPS and camera status"""
+        self._stop_live_updates()  # Cancel any existing timer
+        self._update_live_kpis()
+    
+    def _update_live_kpis(self):
+        """Update only FPS and cameras KPIs (no disk reads)"""
+        try:
+            # Update FPS
+            try:
+                fps = getattr(self.controller, "last_fps", 0)
+                if fps > 0:
+                    self.kpi_labels["fps"].configure(text=str(fps))
+                else:
+                    self.kpi_labels["fps"].configure(text="—")
+            except Exception:
+                pass
+            
+            # Update cameras
+            try:
+                cams = getattr(self.controller, "cameras_connected", 0)
+                self.kpi_labels["cameras"].configure(text=str(cams))
+                if cams > 0:
+                    self.kpi_sublines["cameras"].configure(text="Camera 0 · 640×480")
+                else:
+                    self.kpi_sublines["cameras"].configure(text="No camera connected")
+            except Exception:
+                pass
+            
+            # Schedule next update
+            self._live_update_timer = self.after(1500, self._update_live_kpis)
+        except Exception as e:
+            print(f"Live KPI update error: {e}")
+    
+    def _stop_live_updates(self):
+        """Cancel the live update timer"""
+        if hasattr(self, '_live_update_timer') and self._live_update_timer:
+            try:
+                self.after_cancel(self._live_update_timer)
+            except Exception:
+                pass
+            self._live_update_timer = None
 
-    def _mini_match(self, cv):
-        cv.delete("all")
-        import math
-        for x in range(35, 86):
-            y1 = 28 + 14 * math.sin((x - 35) / 50 * 6.28)
-            y2 = 28 - 14 * math.sin((x - 35) / 50 * 6.28)
-            cv.create_oval(x, y1, x + 1, y1 + 1, fill="#38bdf8", outline="")
-            cv.create_oval(x, y2, x + 1, y2 + 1, fill="#4ade80", outline="")
-        for x in (42, 54, 66, 78):
-            y1 = 28 + 14 * math.sin((x - 35) / 50 * 6.28)
-            y2 = 28 - 14 * math.sin((x - 35) / 50 * 6.28)
-            cv.create_line(x, y1, x, y2, fill="#fbbf24", width=2)
-
-    def _mini_report(self, cv):
-        cv.delete("all")
-        cv.create_rectangle(44, 8, 76, 50, fill="white", outline="#38bdf8", width=2)      # paper
-        cv.create_polygon(66, 8, 76, 18, 66, 18, fill="#38bdf8", outline="")              # folded corner
-        for y in (26, 32, 38):
-            cv.create_line(50, y, 70, y, fill="#64748b", width=2)
-        cv.create_line(50, 44, 62, 44, fill="#4ade80", width=2)
-        cv.create_oval(74, 36, 90, 52, fill="#4ade80", outline="")                        # seal
-        cv.create_text(82, 44, text="✓", fill="white", font=("Arial", 9, "bold"))
-
-    def _draw_find(self, cv):
-        cv.delete("all")
-        # rounded person-search badge: aligned box + centered person + lens
-        cv.create_rectangle(40, 15, 140, 95, outline="#38bdf8", width=3)
-        cv.create_rectangle(112, 24, 132, 32, fill="#4ade80", outline="")          # status tag
-        cv.create_oval(80, 28, 100, 48, outline="#4ade80", width=3)                # head
-        cv.create_line(90, 48, 90, 68, fill="#4ade80", width=3)                    # body
-        cv.create_line(78, 56, 102, 56, fill="#4ade80", width=3)                   # arms
-        cv.create_line(90, 68, 81, 84, fill="#4ade80", width=3)
-        cv.create_line(90, 68, 99, 84, fill="#4ade80", width=3)
-        cv.create_oval(132, 48, 174, 90, outline="#38bdf8", width=3)               # lens
-        cv.create_line(167, 83, 188, 102, fill="#38bdf8", width=4)                 # handle
-
-    def _draw_track(self, cv):
-        cv.delete("all")
-        # straight timeline, 3 evenly spaced camera nodes
-        cv.create_line(20, 55, 200, 55, fill="#4ade80", width=2, dash=(5, 4))
-        for x, tag, col in [(50, "C1", "#38bdf8"), (110, "C2", "#38bdf8"), (170, "C3", "#4ade80")]:
-            cv.create_rectangle(x - 16, 41, x + 16, 59, outline=col, width=3)
-            cv.create_oval(x - 4, 47, x + 4, 55, fill=col, outline="")
-            cv.create_oval(x - 6, 64, x + 6, 74, fill=col, outline="")
-            cv.create_text(x, 84, text=tag, fill="#8a9bb5", font=("Arial", 9))
-
-    def _draw_secure(self, cv):
-        cv.delete("all")
-        # symmetric shield + tick, aligned document
-        cv.create_line(45, 24, 70, 15, fill="#38bdf8", width=3)
-        cv.create_line(70, 15, 95, 24, fill="#38bdf8", width=3)
-        cv.create_line(95, 24, 95, 58, fill="#38bdf8", width=3)
-        cv.create_line(95, 58, 70, 88, fill="#38bdf8", width=3)
-        cv.create_line(70, 88, 45, 58, fill="#38bdf8", width=3)
-        cv.create_line(45, 58, 45, 24, fill="#38bdf8", width=3)
-        cv.create_line(57, 52, 67, 62, fill="#4ade80", width=3)
-        cv.create_line(67, 62, 85, 40, fill="#4ade80", width=3)
-        cv.create_rectangle(112, 22, 168, 88, outline="#4ade80", width=3)
-        for y in (34, 45, 56):
-            cv.create_line(121, y, 159, y, fill="#64748b", width=2)
-        cv.create_line(121, 72, 149, 72, fill="#4ade80", width=3)
+    def repaint_icons(self, mode):
+        """Theme switch compatibility - no canvas icons in new design"""
+        pass
 
 
 class _BaseSearchPage(ctk.CTkFrame):
@@ -693,6 +1119,8 @@ class _BaseSearchPage(ctk.CTkFrame):
         self.source_name = title
         self.camera_stream = None
         self.is_running = False
+        self.brightness_level = 0     # manual picture controls (0 = original picture)
+        self.sharpness_level = 0
 
         self.sim_history = [0] * 20
         self.track_scores = {}
@@ -705,6 +1133,11 @@ class _BaseSearchPage(ctk.CTkFrame):
         self.save_dir = "saved_matches"
         os.makedirs(self.save_dir, exist_ok=True)
         self.saved_ids = set()
+
+        # Blur detection counter
+        self.blur_skip_count = 0
+        self.total_detections = 0
+        self.no_face_frames = {}      # track_id -> consecutive frames without a detectable face
 
         # Important session toggle - ON aana pudhu match ellam important-a save aagum
         self.mark_important = False
@@ -759,6 +1192,25 @@ class _BaseSearchPage(ctk.CTkFrame):
 
     # ---------- shared AI pipeline (preserved from V4) ----------
     def _process_and_display(self, frame):
+        import time
+        
+        # Track FPS
+        if not hasattr(self, '_frame_start_time'):
+            self._frame_start_time = time.time()
+            self._frame_count = 0
+        
+        self._frame_count += 1
+        elapsed = time.time() - self._frame_start_time
+        
+        if elapsed >= 1.0:  # Update FPS every second
+            fps = self._frame_count / elapsed
+            try:
+                self.controller.last_fps = round(fps, 1)
+            except Exception:
+                pass
+            self._frame_start_time = time.time()
+            self._frame_count = 0
+        
         if self.controller.detector is None or self.controller.face_engine is None:
             self.video_label.configure(image="", text="⚠ AI models not loaded. Check terminal for YOLO/Face errors.")
             return
@@ -780,6 +1232,7 @@ class _BaseSearchPage(ctk.CTkFrame):
                 self.id_grace_timers[tid] = 30
 
         for (x1, y1, x2, y2, track_id, conf) in detections:
+            self.total_detections += 1
             box_color = (0, 0, 255)
             label = f"ID:{track_id} | Unknown"
             smooth_score = 0.0
@@ -789,61 +1242,87 @@ class _BaseSearchPage(ctk.CTkFrame):
                 x2, y2 = min(w, x2), min(h, y2)
                 if x2 > x1 and y2 > y1:
                     crop = frame[y1:y2, x1:x2]
-                    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
-                    l, a, b = cv2.split(lab)
-                    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-                    cl = clahe.apply(l)
-                    limg = cv2.merge((cl, a, b))
-                    light_corrected = cv2.cvtColor(limg, cv2.COLOR_LAB2BGR)
-                    kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
-                    enhanced_crop = cv2.filter2D(light_corrected, -1, kernel)
-                    face_emb = self.controller.face_engine.get_embedding(enhanced_crop)
-                    if face_emb is not None:
-                        raw_score = self.controller.face_engine.compare_faces(self.controller.target_embedding, face_emb)
-                        if track_id not in self.track_scores:
-                            self.track_scores[track_id] = []
-                        self.track_scores[track_id].append(raw_score)
-                        if len(self.track_scores[track_id]) > 5:
-                            self.track_scores[track_id].pop(0)
-                        smooth_score = sum(self.track_scores[track_id]) / len(self.track_scores[track_id])
-                        if smooth_score > best_score:
-                            best_score = smooth_score
-                        if smooth_score >= 15:
-                            self.matched_ids.add(track_id)
-                            crop_rgb = cv2.cvtColor(enhanced_crop, cv2.COLOR_BGR2RGB)
-                            pil_crop = Image.fromarray(crop_rgb)
-                            ctk_crop = ctk.CTkImage(light_image=pil_crop, dark_image=pil_crop, size=(140, 140))
-                            self.capture_label.configure(image=ctk_crop, text="")
-                            self.capture_label.image = ctk_crop
-                            if track_id not in self.saved_ids:
-                                found_at = datetime.now()
-                                timestamp = found_at.strftime("%Y-%m-%d_%H-%M-%S")
-                                filename = f"match_ID{track_id}_{smooth_score:.1f}pct_{timestamp}.jpg"
-                                filepath = os.path.join(self.save_dir, filename)
-                                cv2.imwrite(filepath, enhanced_crop)
-                                self.saved_ids.add(track_id)
-                                # session important ON aana match file-aiyum important mark
-                                if self.mark_important:
+                    
+                    # Blur detection - skip embedding extraction if too blurry
+                    if not is_sharp(crop, threshold=BLUR_THRESHOLD):
+                        self.blur_skip_count += 1
+                        # Log every 50 skips to help tune threshold
+                        if self.blur_skip_count % 50 == 0:
+                            skip_rate = (self.blur_skip_count / self.total_detections) * 100
+                            print(f"[Blur Skip] Count: {self.blur_skip_count}, Rate: {skip_rate:.1f}%, Threshold: {BLUR_THRESHOLD}")
+                        
+                        # Use existing smooth_score from history if available (don't reset match state)
+                        if track_id in self.track_scores and len(self.track_scores[track_id]) > 0:
+                            smooth_score = sum(self.track_scores[track_id]) / len(self.track_scores[track_id])
+                        # Continue to drawing - skip only embedding extraction
+                    else:
+                        # Sharp enough - proceed with face recognition
+                        # NOTE: Target embedding comes from raw uploaded image,
+                        # while probe embedding comes from CLAHE + sharpening enhanced crop.
+                        # This may affect threshold tuning (enhancement increases similarity).
+                        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
+                        l, a, b = cv2.split(lab)
+                        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                        cl = clahe.apply(l)
+                        limg = cv2.merge((cl, a, b))
+                        light_corrected = cv2.cvtColor(limg, cv2.COLOR_LAB2BGR)
+                        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
+                        enhanced_crop = cv2.filter2D(light_corrected, -1, kernel)
+                        face_emb = self.controller.face_engine.get_embedding(enhanced_crop)
+                        if face_emb is not None:
+                            self.no_face_frames[track_id] = 0
+                            raw_score = self.controller.face_engine.compare_faces(self.controller.target_embedding, face_emb)
+                            if track_id not in self.track_scores:
+                                self.track_scores[track_id] = []
+                            self.track_scores[track_id].append(raw_score)
+                            if len(self.track_scores[track_id]) > 5:
+                                self.track_scores[track_id].pop(0)
+                            smooth_score = sum(self.track_scores[track_id]) / len(self.track_scores[track_id])
+                            if smooth_score > best_score:
+                                best_score = smooth_score
+                            if smooth_score >= FACE_MATCH_THRESHOLD * 100:  # Convert 0-1 threshold to percentage
+                                self.matched_ids.add(track_id)
+                                crop_rgb = cv2.cvtColor(enhanced_crop, cv2.COLOR_BGR2RGB)
+                                pil_crop = Image.fromarray(crop_rgb)
+                                ctk_crop = ctk.CTkImage(light_image=pil_crop, dark_image=pil_crop, size=(140, 140))
+                                self.capture_label.configure(image=ctk_crop, text="")
+                                self.capture_label.image = ctk_crop
+                                if track_id not in self.saved_ids:
+                                    found_at = datetime.now()
+                                    timestamp = found_at.strftime("%Y-%m-%d_%H-%M-%S")
+                                    filename = f"match_ID{track_id}_{smooth_score:.1f}pct_{timestamp}.jpg"
+                                    filepath = os.path.join(self.save_dir, filename)
+                                    cv2.imwrite(filepath, enhanced_crop)
+                                    self.saved_ids.add(track_id)
+                                    # session important ON aana match file-aiyum important mark
+                                    if self.mark_important:
+                                        try:
+                                            self.controller.set_important(filename, True)
+                                            mp = self.controller.frames.get("MatchesPage")
+                                            if mp is not None:
+                                                mp.pending_refresh = True
+                                        except Exception as e:
+                                            print(f"Important mark failed: {e}")
                                     try:
-                                        self.controller.set_important(filename, True)
+                                        self.controller.add_report_record(filepath, track_id, smooth_score, found_at, self.source_name)
+                                    except Exception as e:
+                                        print(f"Report record save failed: {e}")
+                                    # Matches page auto-refresh ku flag
+                                    try:
                                         mp = self.controller.frames.get("MatchesPage")
                                         if mp is not None:
                                             mp.pending_refresh = True
-                                    except Exception as e:
-                                        print(f"Important mark failed: {e}")
-                                try:
-                                    self.controller.add_report_record(filepath, track_id, smooth_score, found_at, self.source_name)
-                                except Exception as e:
-                                    print(f"Report record save failed: {e}")
-                                # Matches page auto-refresh ku flag
-                                try:
-                                    mp = self.controller.frames.get("MatchesPage")
-                                    if mp is not None:
-                                        mp.pending_refresh = True
-                                except Exception:
-                                    pass
+                                    except Exception:
+                                        pass
+                        else:
+                            # No face found in this frame (cloth over mouth, head turned, over-exposed).
+                            # Keep the recent score for a few frames instead of dropping to 0 at once.
+                            nf = self.no_face_frames.get(track_id, 0) + 1
+                            self.no_face_frames[track_id] = nf
+                            if nf <= FACE_LOST_GRACE and self.track_scores.get(track_id):
+                                smooth_score = sum(self.track_scores[track_id]) / len(self.track_scores[track_id])
             if track_id in self.matched_ids:
-                if smooth_score >= 15:
+                if smooth_score >= FACE_MATCH_THRESHOLD * 100:  # Convert 0-1 threshold to percentage
                     box_color = (0, 255, 0)
                     label = f"ID:{track_id} | MATCH {smooth_score:.1f}%"
                 else:
@@ -863,8 +1342,8 @@ class _BaseSearchPage(ctk.CTkFrame):
                 self.last_best_score = 0.0
                 best_score = 0.0
 
-        is_target_hidden = any(tid in self.matched_ids for tid in current_ids) and best_score < 15
-        if best_score >= 15:
+        is_target_hidden = any(tid in self.matched_ids for tid in current_ids) and best_score < FACE_MATCH_THRESHOLD * 100
+        if best_score >= FACE_MATCH_THRESHOLD * 100:  # Convert 0-1 threshold to percentage
             ui_color = GREEN
         elif is_target_hidden:
             ui_color = ORANGE
@@ -903,11 +1382,57 @@ class _BaseSearchPage(ctk.CTkFrame):
         self.last_best_score = 0.0
         self.missing_frames = 0
         self.saved_ids.clear()
+        self.no_face_frames.clear()
+        self.blur_skip_count = 0
+        self.total_detections = 0
         self.update_graph()
         self.sim_label.configure(text="0.00%", text_color=GREEN)
         self.capture_label.configure(image="", text="👤")
 
     # ---- Important toggle (shared by Live Camera + Video Search) ----
+    # ---------- manual picture controls (Live Camera + Video Search) ----------
+    def _add_picture_controls(self):
+        """Brightness + Sharpness sliders under the buttons.
+        Nothing is automatic: 0 = original picture. What you set is what the app sees AND shows."""
+        self.enhance_frame = ctk.CTkFrame(self.video_label.master, fg_color="transparent")
+        self.enhance_frame.pack(pady=(0, 8), before=self.video_label)
+
+        def make_row(col, text, command):
+            box = ctk.CTkFrame(self.enhance_frame, fg_color="transparent")
+            box.grid(row=0, column=col, padx=14)
+            ctk.CTkLabel(box, text=text, text_color=TITLE_TXT).pack(side="left", padx=(0, 8))
+            slider = ctk.CTkSlider(box, from_=0, to=100, number_of_steps=20, width=170, command=command)
+            slider.set(0)
+            slider.pack(side="left")
+            value = ctk.CTkLabel(box, text="0", width=34, text_color=TITLE_TXT)
+            value.pack(side="left", padx=(6, 0))
+            return slider, value
+
+        self.brightness_slider, self.brightness_value = make_row(0, "☀ Brightness", self._on_brightness)
+        self.sharpness_slider, self.sharpness_value = make_row(1, "◈ Sharpness", self._on_sharpness)
+        ctk.CTkButton(self.enhance_frame, text="Reset", width=64, height=28, fg_color="transparent",
+                      border_width=1, border_color=BORDER, text_color=TITLE_TXT,
+                      command=self._reset_picture_controls).grid(row=0, column=2, padx=10)
+
+    def _on_brightness(self, value):
+        self.brightness_level = int(value)
+        self.brightness_value.configure(text=str(self.brightness_level))
+
+    def _on_sharpness(self, value):
+        self.sharpness_level = int(value)
+        self.sharpness_value.configure(text=str(self.sharpness_level))
+
+    def _reset_picture_controls(self):
+        self.brightness_slider.set(0)
+        self.sharpness_slider.set(0)
+        self._on_brightness(0)
+        self._on_sharpness(0)
+
+    def _apply_picture_controls(self, frame):
+        frame = adjust_brightness(frame, self.brightness_level)
+        frame = adjust_sharpness(frame, self.sharpness_level)
+        return frame
+
     def _add_important_button(self, parent, padx=8):
         self.imp_btn = ctk.CTkButton(
             parent, text="☆ Important", height=38, width=140,
@@ -940,6 +1465,8 @@ class LiveCameraPage(_BaseSearchPage):
                                       command=self.stop_camera, state="disabled", fg_color=RED, hover_color="#c0392b")
         self.stop_btn.pack(side="left", padx=8)
         self._add_important_button(self.controls_frame)
+
+        self._add_picture_controls()   # manual Brightness + Sharpness sliders
 
     def upload_image(self):
         file_path = filedialog.askopenfilename(title="Select Target Image", filetypes=[("Image Files", "*.jpg *.jpeg *.png")])
@@ -976,6 +1503,7 @@ class LiveCameraPage(_BaseSearchPage):
             if not ret:
                 self.after(30, self.update_frame)
                 return
+            frame = self._apply_picture_controls(frame)   # manual brightness + sharpness
             self._process_and_display(frame)
         except Exception as e:
             print(f"Camera Error: {e}")
@@ -1019,6 +1547,7 @@ class VideoSearchPage(_BaseSearchPage):
                                             command=self.stop_video, state="disabled", fg_color=RED, hover_color="#c0392b")
         self.stop_video_btn.pack(side="left", padx=5)
         self._add_important_button(self.vid_controls_frame, padx=5)
+        self._add_picture_controls()   # manual Brightness + Sharpness sliders
         self.video_label.configure(text="Upload Target and Video to begin search...")
 
     def upload_target(self):
@@ -1055,6 +1584,7 @@ class VideoSearchPage(_BaseSearchPage):
             return
         ret, frame = self.video_cap.read()
         if ret:
+            frame = self._apply_picture_controls(frame)   # manual brightness + sharpness
             self._process_and_display(frame)
             self.after(30, self.update_video_frame)
         else:
@@ -1218,7 +1748,6 @@ class MatchesPage(ctk.CTkFrame):
 
 
 import os
-from fpdf import FPDF
 
 class ReportPage(ctk.CTkFrame):
     """Report page: target image + found image + found timing + PDF export."""
@@ -1527,7 +2056,7 @@ class SettingsPage(ctk.CTkFrame):
         self._stat_card(grid, 2, "Cameras", f"{controller.cameras_connected} connected", controller.cameras_connected > 0)
 
         ctk.CTkLabel(sec3,
-                     text="Thresholds (config.py):  FACE 0.6  |  ReID 0.7  |  Blur 100.0  |  Match score ≥ 15%",
+                     text=f"Thresholds (config.py):  FACE {FACE_MATCH_THRESHOLD:.2f}  |  Blur {BLUR_THRESHOLD:.0f}  |  Match score ≥ {FACE_MATCH_THRESHOLD * 100:.1f}%",
                      font=ctk.CTkFont(size=12), text_color=MUTED_TXT).pack(anchor="w", padx=22, pady=(2, 16))
 
     # ---------- helpers ----------

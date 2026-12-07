@@ -1,17 +1,24 @@
 import os
 from ultralytics import YOLO
+from config import TRACKER_CONFIG
 
 class PersonDetector:
     def __init__(self):
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         model_path = os.path.join(base_dir, "models", "yolo", "yolo11n.pt")
-        print("Loading YOLOv11 Model with Tracker...")
+        print(f"Loading YOLOv11 Model with ByteTrack ({TRACKER_CONFIG})...")
         self.model = YOLO(model_path)
         
     def detect_and_track(self, frame):
         # persist=True என்பது ID-களை மறக்காமல் ட்ராக் செய்ய உதவும்
         try:
-            results = self.model.track(frame, persist=True, classes=[0], verbose=False)
+            results = self.model.track(
+                frame, 
+                tracker=TRACKER_CONFIG,
+                persist=True, 
+                classes=[0], 
+                verbose=False
+            )
         except Exception as e:
             print(f"YOLO track error: {e}")
             return []

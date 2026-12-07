@@ -63,6 +63,42 @@ class FaceEngine:
         
         # படத்தில் பல முகங்கள் இருந்தாலும், முதல் முகத்தை மட்டும் எடுத்துக்கொள்ளும்
         return faces[0].embedding
+    
+    def get_faces(self, frame):
+        """
+        Detect all faces in a frame and return face data.
+        
+        Returns:
+            List of tuples: [(bbox, det_score, embedding), ...]
+            bbox: (x1, y1, x2, y2) - integer coordinates
+            det_score: float - detection confidence (0-1)
+            embedding: numpy array - face embedding
+            Returns empty list if no faces or on error.
+        """
+        if frame is None:
+            return []
+        
+        try:
+            faces = self.app.get(frame)
+        except Exception as e:
+            print(f"Face detection error: {e}")
+            return []
+        
+        results = []
+        for face in faces:
+            # Get bounding box as integers
+            bbox = face.bbox.astype(int)
+            x1, y1, x2, y2 = bbox[0], bbox[1], bbox[2], bbox[3]
+            
+            # Get detection score
+            det_score = float(face.det_score)
+            
+            # Get embedding
+            embedding = face.embedding
+            
+            results.append(((x1, y1, x2, y2), det_score, embedding))
+        
+        return results
         
     def compare_faces(self, embedding1, embedding2):
         """இரண்டு முகங்களுக்கு இடையிலான ஒற்றுமையை (Similarity) 0-100% ஆகக் கணக்கிடும்"""

@@ -1,1 +1,142 @@
-[]
+[
+  {
+    "id": "RPT-20261204160450-122",
+    "track_id": 122,
+    "score": 18.5,
+    "found_at": "2026-12-04 16:04:50",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-04_16-03-47.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID122_18.5pct_2026-12-04_16-04-50.jpg"
+  },
+  {
+    "id": "RPT-20261204160439-132",
+    "track_id": 132,
+    "score": 16.42,
+    "found_at": "2026-12-04 16:04:39",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-04_16-03-47.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID132_16.4pct_2026-12-04_16-04-39.jpg"
+  },
+  {
+    "id": "RPT-20261204160432-134",
+    "track_id": 134,
+    "score": 18.65,
+    "found_at": "2026-12-04 16:04:32",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-04_16-03-47.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID134_18.6pct_2026-12-04_16-04-32.jpg"
+  },
+  {
+    "id": "RPT-20261204160417-103",
+    "track_id": 103,
+    "score": 22.58,
+    "found_at": "2026-12-04 16:04:17",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-04_16-03-47.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID103_22.6pct_2026-12-04_16-04-17.jpg"
+  },
+  {
+    "id": "RPT-20261204160406-3",
+    "track_id": 3,
+    "score": 19.49,
+    "found_at": "2026-12-04 16:04:06",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-04_16-03-47.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID3_19.5pct_2026-12-04_16-04-06.jpg"
+  },
+  {
+    "id": "RPT-20261203222835-359",
+    "track_id": 359,
+    "score": 15.17,
+    "found_at": "2026-12-03 22:28:35",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_22-27-37.png",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/Gemini_Generated_Image_niwthzniwthzniwt.png",
+    "match_image": "saved_matches\\match_ID359_15.2pct_2026-12-03_22-28-35.jpg"
+  },
+  {
+    "id": "RPT-20261203222831-281",
+    "track_id": 281,
+    "score": 15.68,
+    "found_at": "2026-12-03 22:28:31",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_22-27-37.png",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/Gemini_Generated_Image_niwthzniwthzniwt.png",
+    "match_image": "saved_matches\\match_ID281_15.7pct_2026-12-03_22-28-31.jpg"
+  },
+  {
+    "id": "RPT-20261203222816-291",
+    "track_id": 291,
+    "score": 17.37,
+    "found_at": "2026-12-03 22:28:16",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_22-27-37.png",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/Gemini_Generated_Image_niwthzniwthzniwt.png",
+    "match_image": "saved_matches\\match_ID291_17.4pct_2026-12-03_22-28-16.jpg"
+  },
+  {
+    "id": "RPT-20261203220638-129",
+    "track_id": 129,
+    "score": 18.65,
+    "found_at": "2026-12-03 22:06:38",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_22-06-00.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID129_18.6pct_2026-12-03_22-06-38.jpg"
+  },
+  {
+    "id": "RPT-20261203220625-98",
+    "track_id": 98,
+    "score": 22.58,
+    "found_at": "2026-12-03 22:06:25",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_22-06-00.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID98_22.6pct_2026-12-03_22-06-25.jpg"
+  },
+  {
+    "id": "RPT-20261203161825-135",
+    "track_id": 135,
+    "score": 26.35,
+    "found_at": "2026-12-03 16:18:25",
+    "source": "Video Search",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_16-17-52.jpeg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Saved Pictures/WhatsApp Image 2026-12-03 at 4.11.17 PM.jpeg",
+    "match_image": "saved_matches\\match_ID135_26.4pct_2026-12-03_16-18-25.jpg"
+  },
+  {
+    "id": "RPT-20261203160535-9",
+    "track_id": 9,
+    "score": 23.16,
+    "found_at": "2026-12-03 16:05:35",
+    "source": "Live Cameras",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_16-05-27.jpg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Camera Roll/WIN_20261203_15_59_36_Pro.jpg",
+    "match_image": "saved_matches\\match_ID9_23.2pct_2026-12-03_16-05-35.jpg"
+  },
+  {
+    "id": "RPT-20261203160534-4",
+    "track_id": 4,
+    "score": 26.18,
+    "found_at": "2026-12-03 16:05:34",
+    "source": "Live Cameras",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_16-05-27.jpg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Camera Roll/WIN_20261203_15_59_36_Pro.jpg",
+    "match_image": "saved_matches\\match_ID4_26.2pct_2026-12-03_16-05-34.jpg"
+  },
+  {
+    "id": "RPT-20261203160430-1",
+    "track_id": 1,
+    "score": 30.24,
+    "found_at": "2026-12-03 16:04:30",
+    "source": "Live Cameras",
+    "target_image": "C:\\Users\\epand\\Downloads\\Smartfind AI Version5\\reports\\targets\\target_2026-12-03_16-04-28.jpg",
+    "target_original": "C:/Users/epand/OneDrive/Pictures/Camera Roll/WIN_20261203_15_59_36_Pro.jpg",
+    "match_image": "saved_matches\\match_ID1_30.2pct_2026-12-03_16-04-30.jpg"
+  }
+]
